@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JARVIS INFINITE CANVAS + SKELETON</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Segoe UI', sans-serif; user-select: none; }
+        
+        /* UI Layer */
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none; z-index: 10;
+            display: flex; flex-direction: column; justify-content: space-between;
+        }
+
+        /* Top Header */
+        .header {
+            background: linear-gradient(180deg, rgba(0, 20, 30, 0.9) 0%, transparent 100%);
+            padding: 15px; text-align: center; border-bottom: 1px solid rgba(0, 243, 255, 0.1);
+        }
+        h1 {
+            margin: 0; color: #00f3ff; font-size: 1.4rem; letter-spacing: 5px;
+            text-shadow: 0 0 12px rgba(0, 243, 255, 0.6); font-weight: 700; text-transform: uppercase;
+        }
+        .subtitle { font-size: 0.75rem; color: #88ccff; letter-spacing: 2px; margin-top: 5px; opacity: 0.8; }
+
+        /* Stats (Top Right) */
+        .stats-box {
+            position: absolute; top: 20px; right: 20px;
+            text-align: right; font-family: 'Consolas', monospace; font-size: 0.85rem;
+            color: rgba(0, 243, 255, 0.8);
+        }
+        .stat-item { margin-bottom: 4px; }
+        .val { color: #fff; font-weight: bold; text-shadow: 0 0 5px rgba(255,255,255,0.5); }
+
+        /* Center Status */
+        #center-status {
+            position: absolute; bottom: 120px; width: 100%; text-align: center;
+            font-size: 1.1rem; letter-spacing: 3px; font-weight: bold;
+            text-shadow: 0 0 8px currentColor; transition: color 0.2s;
+        }
+
+        /* Bottom Controls */
+        .controls-box {
+            position: absolute; bottom: 30px; left: 30px;
+            background: rgba(0, 10, 15, 0.8); padding: 15px; border-radius: 8px;
+            border-left: 3px solid #00f3ff; color: #bde; font-size: 0.8rem;
+            backdrop-filter: blur(4px);
+        }
+        .key-bind { 
+            display: inline-block; border: 1px solid #00f3ff; color: #00f3ff; 
+            padding: 1px 5px; margin-right: 6px; border-radius: 3px; font-weight: bold;
+        }
+        .control-row { margin-bottom: 6px; }
+
+        /* Camera Preview */
+        #cam-preview {
+            position: absolute; bottom: 20px; right: 20px;
+            width: 140px; height: 105px; border: 2px solid #005566;
+            background: #000; transform: scaleX(-1); opacity: 0.9; border-radius: 6px;
+        }
+        video { width: 100%; height: 100%; object-fit: cover; border-radius: 4px; }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div class="header">
+            <h1>Holo-Canvas</h1>
+            <div class="subtitle">INFINITE VOXEL ENGINE // SREYAN</div>
+        </div>
+
+        <div class="stats-box">
+            <div class="stat-item">SYS.CORE: <span class="val">ONLINE</span></div>
+            <div class="stat-item">VOXELS: <span id="voxel-count" class="val">0</span></div>
+            <div class="stat-item">HANDS: <span id="hand-count" class="val">0</span></div>
+        </div>
+
+        <div id="center-status" style="color: gray">INITIALIZING SENSORS...</div>
+
+        <div class="controls-box">
+            <div class="control-row"><span class="key-bind">R-PINCH</span> DRAW</div>
+            <div class="control-row"><span class="key-bind">R-FIST</span> MOVE CANVAS</div>
+            <div class="control-row"><span class="key-bind">2 HANDS</span> ZOOM & ROTATE</div>
+            <div class="control-row"><span class="key-bind">L-PALM</span> WIPE SYSTEM</div>
+        </div>
+    </div>
+
+    <div id="cam-preview">
+        <video id="input_video" playsinline></video>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+        // --- CONSTANTS ---
+        const GRID_SIZE = 1.0; 
+        const MAX_VOXELS = 5000;
+        const LERP_FACTOR = 0.2; 
+        
+        // --- THREE.JS INIT ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x020202);
+        scene.fog = new THREE.FogExp2(0x020202, 0.008);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 500);
+        camera.position.set(0, 2, 20);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        // --- WORLD CONTAINER ( The "Canvas" ) ---
+        const worldGroup = new THREE.Group();
+        scene.add(worldGroup);
+
+        // Helper Plane for Raycasting
+        const drawingPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+
+        // --- VOXEL MESH ---
+        const geometry = new THREE.BoxGeometry(GRID_SIZE, GRID_SIZE, GRID_SIZE);
+        
+        // Tech Texture
+        const canvas = document.createElement('canvas');
+        canvas.width = 64; canvas.height = 64;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = "rgba(0, 200, 255, 0.1)"; ctx.fillRect(0,0,64,64); // Fill
+        ctx.strokeStyle = "#00eaff"; ctx.lineWidth = 4; ctx.strokeRect(0,0,64,64); // Border
+        ctx.fillStyle = "#00eaff"; ctx.fillRect(28,28,8,8); // Center Dot
+        const texture = new THREE.Texture(canvas);
+        texture.needsUpdate = true;
+
+        const material = new THREE.MeshBasicMaterial({ 
+            map: texture, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false 
+        });
+
+        const voxelMesh = new THREE.InstancedMesh(geometry, material, MAX_VOXELS);
+        voxelMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        worldGroup.add(voxelMesh);
+
+        // Hide Instances
+        const dummy = new THREE.Object3D();
+        const offscreen = new THREE.Matrix4();
+        offscreen.setPosition(9999,9999,9999);
+        for(let i=0; i<MAX_VOXELS; i++) voxelMesh.setMatrixAt(i, offscreen);
+        voxelMesh.instanceMatrix.needsUpdate = true;
+
+        let voxelCount = 0;
+        const occupied = new Set(); 
+
+        // --- CURSOR ---
+        const cursorGeo = new THREE.BoxGeometry(GRID_SIZE, GRID_SIZE, GRID_SIZE);
+        const cursorMat = new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, opacity: 0.5, transparent: true });
+        const cursor = new THREE.Mesh(cursorGeo, cursorMat);
+        worldGroup.add(cursor); 
+
+        // --- HAND SKELETON (LINES) SETUP ---
+        // This creates the visual lines connecting the finger joints
+        const skeletonGeo = new THREE.BufferGeometry();
+        // Max 2 hands * 21 connections * 2 points * 3 coords
+        const skeletonPos = new Float32Array(500); 
+        skeletonGeo.setAttribute('position', new THREE.BufferAttribute(skeletonPos, 3));
+        const skeletonMat = new THREE.LineBasicMaterial({ 
+            color: 0x00f3ff, 
+            transparent: true, 
+            opacity: 0.6,
+            depthTest: false // Always visible on top
+        });
+        const skeletonMesh = new THREE.LineSegments(skeletonGeo, skeletonMat);
+        // We add the skeleton to the SCENE, not the worldGroup, so it matches your actual hand video
+        scene.add(skeletonMesh);
+
+        // --- STATE VARIABLES ---
+        let rawHandPos = new THREE.Vector3(); 
+        let smoothHandPos = new THREE.Vector3(); 
+        
+        let mode = "IDLE"; 
+        
+        // Grabbing Logic
+        let grabOffset = new THREE.Vector3();
+        let isGrabbing = false;
+
+        // Inspection Logic (Two Hands)
+        let prevPinchDist = null;
+        let prevHandCenter = null;
+
+        // --- HAND TRACKING & LOGIC ---
+        const videoElement = document.getElementById('input_video');
+        const raycaster = new THREE.Raycaster();
+        
+        function onResults(results) {
+            const numHands = results.multiHandLandmarks ? results.multiHandLandmarks.length : 0;
+            document.getElementById('hand-count').innerText = numHands;
+            const statusEl = document.getElementById('center-status');
+
+            // UPDATE SKELETON VISUALS
+            updateSkeleton(results.multiHandLandmarks);
+
+            if (numHands === 1) {
+                const lm = results.multiHandLandmarks[0];
+                const handedness = results.multiHandedness[0].label;
+                
+                const indexX = (1 - lm[8].x) * 2 - 1;
+                const indexY = -(lm[8].y * 2 - 1);
+                
+                raycaster.setFromCamera({x: indexX, y: indexY}, camera);
+
+                // GESTURE RECOGNITION
+                const pinchDist = dist(lm[8], lm[4]);
+                const isPinch = pinchDist < 0.05;
+                
+                const tips = [12, 16, 20];
+                const avgFold = tips.reduce((acc, i) => acc + dist(lm[i], lm[0]), 0) / 3;
+                const isFist = avgFold < 0.12 && !isPinch;
+                const isPalmOpen = avgFold > 0.35 && !isPinch;
+
+                // --- 1. LEFT HAND ERASE ---
+                if (handedness === "Right" && isPalmOpen) {
+                    mode = "ERASE";
+                    statusEl.innerText = "SYSTEM WIPE"; statusEl.style.color = "#ff0000";
+                    resetSystem();
+                    return;
+                }
+
+                // --- 2. RIGHT HAND GRAB (MOVE CANVAS) ---
+                if (isFist) {
+                    mode = "GRAB";
+                    statusEl.innerText = "MOVING CANVAS"; statusEl.style.color = "#ff0055";
+                    cursor.visible = false;
+                    
+                    const targetZ = worldGroup.position.z; 
+                    const vec = new THREE.Vector3(indexX, indexY, 0.5).unproject(camera);
+                    const dir = vec.sub(camera.position).normalize();
+                    const dist = (targetZ - camera.position.z) / dir.z;
+                    const worldPos = camera.position.clone().add(dir.multiplyScalar(dist));
+
+                    if (!isGrabbing) {
+                        isGrabbing = true;
+                        grabOffset.subVectors(worldGroup.position, worldPos);
+                    } else {
+                        const targetPos = new THREE.Vector3().addVectors(worldPos, grabOffset);
+                        worldGroup.position.lerp(targetPos, 0.15);
+                    }
+                } 
+                
+                // --- 3. RIGHT HAND DRAW ---
+                else {
+                    isGrabbing = false;
+                    mode = "DRAW";
+                    statusEl.innerText = "DRAWING"; statusEl.style.color = "#00f3ff";
+                    
+                    const invMatrix = worldGroup.matrixWorld.clone().invert();
+                    const origin = camera.position.clone().applyMatrix4(invMatrix);
+                    const direction = new THREE.Vector3(indexX, indexY, 0.5).unproject(camera).applyMatrix4(invMatrix).sub(origin).normalize();
+                    const t = -origin.z / direction.z;
+                    
+                    if (t > 0) {
+                        const localHit = origin.add(direction.multiplyScalar(t));
+                        
+                        const sx = Math.round(localHit.x / GRID_SIZE) * GRID_SIZE;
+                        const sy = Math.round(localHit.y / GRID_SIZE) * GRID_SIZE;
+                        const sz = 0; 
+
+                        cursor.position.set(sx, sy, sz);
+                        cursor.visible = true;
+
+                        if (isPinch && voxelCount < MAX_VOXELS) {
+                            cursor.material.color.setHex(0x00f3ff);
+                            const key = `${sx},${sy},${sz}`;
+                            if (!occupied.has(key)) {
+                                dummy.position.set(sx, sy, sz);
+                                dummy.updateMatrix();
+                                voxelMesh.setMatrixAt(voxelCount, dummy.matrix);
+                                voxelMesh.instanceMatrix.needsUpdate = true;
+                                occupied.add(key);
+                                voxelCount++;
+                                document.getElementById('voxel-count').innerText = voxelCount;
+                            }
+                        } else {
+                            cursor.material.color.setHex(0xffffff);
+                        }
+                    }
+                }
+                prevPinchDist = null; prevHandCenter = null;
+            }
+
+            // --- 4. TWO HANDS (ZOOM & ROTATE) ---
+            else if (numHands === 2) {
+                mode = "INSPECT";
+                statusEl.innerText = "ZOOM & ROTATE"; statusEl.style.color = "#ffaa00";
+                cursor.visible = false;
+                isGrabbing = false;
+
+                const h1 = results.multiHandLandmarks[0][9]; // Palm
+                const h2 = results.multiHandLandmarks[1][9];
+
+                const p1 = { x: (1-h1.x)*2-1, y: -(h1.y*2-1) };
+                const p2 = { x: (1-h2.x)*2-1, y: -(h2.y*2-1) };
+
+                const currDist = Math.hypot(p1.x - p2.x, p1.y - p2.y);
+                if (prevPinchDist) {
+                    const delta = currDist - prevPinchDist;
+                    const zoomSpeed = 15.0;
+                    camera.position.z -= delta * zoomSpeed;
+                    camera.position.z = Math.max(5, Math.min(camera.position.z, 100));
+                }
+                prevPinchDist = currDist;
+
+                const cx = (p1.x + p2.x) / 2;
+                const cy = (p1.y + p2.y) / 2;
+                if (prevHandCenter) {
+                    const dx = cx - prevHandCenter.x;
+                    const dy = cy - prevHandCenter.y;
+                    worldGroup.rotation.y += dx * 2.5; 
+                    worldGroup.rotation.x += dy * 2.5;
+                }
+                prevHandCenter = { x: cx, y: cy };
+            }
+            
+            else {
+                statusEl.innerText = "STANDBY"; statusEl.style.color = "gray";
+                cursor.visible = false;
+                isGrabbing = false;
+                prevPinchDist = null; prevHandCenter = null;
+            }
+        }
+
+        // --- SKELETON UPDATE LOGIC ---
+        function updateSkeleton(landmarksArray) {
+            const positions = skeletonMesh.geometry.attributes.position.array;
+            let index = 0;
+            
+            // Pairs of landmarks to connect
+            // 0=Wrist, 1-4=Thumb, 5-8=Index, 9-12=Middle, 13-16=Ring, 17-20=Pinky
+            const connections = [
+                [0,1],[1,2],[2,3],[3,4],        // Thumb
+                [0,5],[5,6],[6,7],[7,8],        // Index
+                [0,9],[9,10],[10,11],[11,12],   // Middle
+                [0,13],[13,14],[14,15],[15,16], // Ring
+                [0,17],[17,18],[18,19],[19,20], // Pinky
+                [5,9],[9,13],[13,17]            // Palm webbing
+            ];
+
+            if (landmarksArray) {
+                for (const landmarks of landmarksArray) {
+                    for (const [start, end] of connections) {
+                        const p1 = getProjectedPoint(landmarks[start]);
+                        const p2 = getProjectedPoint(landmarks[end]);
+                        
+                        positions[index++] = p1.x; positions[index++] = p1.y; positions[index++] = p1.z;
+                        positions[index++] = p2.x; positions[index++] = p2.y; positions[index++] = p2.z;
+                    }
+                }
+            }
+            
+            // Clear remaining buffer
+            for (let i = index; i < positions.length; i++) positions[i] = 0;
+            
+            skeletonMesh.geometry.attributes.position.needsUpdate = true;
+        }
+
+        // Helper to project landmark to 3D space for the skeleton lines
+        function getProjectedPoint(lm) {
+            const x = (1 - lm.x) * 2 - 1;
+            const y = -(lm.y * 2 - 1);
+            
+            const vec = new THREE.Vector3(x, y, 0.5);
+            vec.unproject(camera);
+            const dir = vec.sub(camera.position).normalize();
+            // Project to a fixed distance (e.g. 15 units) so it floats in front of camera
+            const distance = 15; 
+            return camera.position.clone().add(dir.multiplyScalar(distance));
+        }
+
+        function dist(a, b) {
+            return Math.hypot(a.x - b.x, a.y - b.y);
+        }
+
+        function resetSystem() {
+            voxelCount = 0;
+            occupied.clear();
+            const offscreen = new THREE.Matrix4().setPosition(9999,9999,9999);
+            for(let i=0; i<MAX_VOXELS; i++) voxelMesh.setMatrixAt(i, offscreen);
+            voxelMesh.instanceMatrix.needsUpdate = true;
+            document.getElementById('voxel-count').innerText = 0;
+            
+            worldGroup.rotation.set(0,0,0);
+            worldGroup.position.set(0,0,0);
+            camera.position.set(0, 2, 20);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            renderer.render(scene, camera);
+        }
+
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        hands.setOptions({maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.7, minTrackingConfidence: 0.7});
+        hands.onResults(onResults);
+
+        const cameraUtils = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 640, height: 480
+        });
+        cameraUtils.start();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+
+    </script>
+</body>
+</html>
